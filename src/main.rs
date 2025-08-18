@@ -13,7 +13,7 @@ fn main() {
                 println!("Received {} bytes from {}", size, source);
                 let header = dns::Header::default();
                 udp_socket
-                    .send(&header.as_bytes())
+                    .send_to(&header.as_bytes(), source)
                     .expect("Failed to send message");
             }
             Err(e) => {
