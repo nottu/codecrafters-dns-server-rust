@@ -12,9 +12,10 @@ fn main() {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
                 let header = dns::Header::default();
-                udp_socket
+                let bytes_written = udp_socket
                     .send_to(&header.as_bytes(), source)
                     .expect("Failed to send message");
+                eprint!("Wrote {bytes_written} bytes");
             }
             Err(e) => {
                 eprintln!("Error receiving data: {}", e);

@@ -27,7 +27,7 @@ impl Default for Header {
     fn default() -> Self {
         debug_assert_eq!(std::mem::size_of::<Self>(), 12);
         Self {
-            id: 1235,
+            id: 1234,
             flags: 1 << 15,
             qd_count: 0,
             an_count: 0,
