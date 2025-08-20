@@ -3,8 +3,9 @@ use bytes::BufMut;
 
 #[derive(Debug, Default, Clone)]
 pub struct Message {
-    pub header: Header,
-    pub questions: Vec<Question>,
+    header: Header,
+    questions: Vec<Question>,
+    answers: Vec<Answer>,
 }
 
 impl Message {
@@ -23,15 +24,37 @@ impl Message {
             idx += bytes_read;
         }
 
-        Ok(Self { header, questions })
+        // TODO: parse answers section
+        let answers = vec![];
+
+        Ok(Self {
+            header,
+            questions,
+            answers,
+        })
     }
+
     pub fn as_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![];
         bytes.put_slice(&self.header.as_bytes());
         for q in &self.questions {
             bytes.put_slice(&q.as_bytes());
         }
+        for a in &self.answers {
+            bytes.put_slice(&a.as_bytes());
+        }
         bytes
+    }
+
+    pub fn add_answer(&mut self, answer: Answer) {
+        self.answers.push(answer);
+        self.header.an_count += 1;
+    }
+
+    /// Creates a response message from a query message
+    pub fn response_message(mut self) -> Self {
+        self.header.set_qr(true);
+        self
     }
 }
 
@@ -200,14 +223,58 @@ impl Question {
 }
 
 #[derive(Debug, Clone)]
-struct Domain {
+pub struct Answer {
+    pub name: Domain,
+    pub _type: AnswerType,
+    pub class: Class,
+    pub time_to_live: u32,
+    /// RDATA
+    pub data: Vec<u8>,
+}
+
+impl Answer {
+    fn as_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![];
+        bytes.put_slice(&self.name.as_bytes());
+        bytes.put_slice(&(self._type as u16).to_be_bytes());
+        bytes.put_slice(&(self.class as u16).to_be_bytes());
+        bytes.put_slice(&self.time_to_live.to_be_bytes());
+        bytes.put_slice(&(self.data.len() as u16).to_be_bytes());
+        bytes.put_slice(&self.data);
+        bytes
+    }
+}
+
+#[repr(u16)]
+#[derive(Debug, Clone, Copy)]
+pub enum AnswerType {
+    A = 1,
+    CNAME = 5,
+}
+
+// impl AnswerType {
+//     fn try_from_u16(value: u16) -> anyhow::Result<Self> {
+//         match value {
+//             1 => Ok(Self::A),
+//             5 => Ok(Self::CNAME),
+//             _ => Err(anyhow!("invalid value {value}")),
+//         }
+//     }
+// }
+
+#[repr(u16)]
+#[derive(Debug, Clone, Copy)]
+pub enum Class {
+    /// The Internet
+    IN = 1,
+}
+
+#[derive(Debug, Clone)]
+pub struct Domain {
     labels: Vec<String>,
 }
+
 impl Domain {
-    #[cfg(test)]
-    fn as_string(&self) -> String {
-        self.labels.join(".")
-    }
     fn as_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![];
 
@@ -235,12 +302,24 @@ impl Domain {
         }
         Ok((Self { labels }, idx + 1))
     }
+    pub fn from_string(domain: &str) -> Self {
+        let labels = domain
+            .split(".")
+            .map(|section| section.to_string())
+            .collect();
+        Domain { labels }
+    }
 }
 
 #[cfg(test)]
-mod test {
+mod domain_tests {
     use crate::dns::Domain;
 
+    impl Domain {
+        fn as_string(&self) -> String {
+            self.labels.join(".")
+        }
+    }
     #[test]
     fn test_parse_domain() {
         let domain_bytes = hex::decode("06676f6f676c6503636f6d00").expect("Invalid hex string");
