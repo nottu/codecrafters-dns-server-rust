@@ -55,6 +55,12 @@ impl Message {
     pub fn response_message(mut self) -> Self {
         self.header.set_qr(true);
         // Not sure if we do need to clear these fields...
+        self.header.set_aa(false);
+        self.header.set_tc(false);
+        self.header.set_ra(false);
+        self.header
+            .set_rcode(if self.header.get_opcode() == 0 { 0 } else { 4 });
+
         self.header.an_count = 0;
         self.header.ns_count = 0;
         self.header.ar_count = 0;
@@ -112,8 +118,14 @@ impl Header {
 
     /// Set Operation Code or Query Message Type
     pub fn set_opcode(&mut self, opcode: u8) {
-        self.flags &= !(0b1111 << 11); // Clear bits 11–14
-        self.flags |= ((opcode & 0b1111) as u16) << 11;
+        assert!(opcode <= 0b1111, "Opcode out of range");
+        self.flags &= !(0b1111 << 11);
+        self.flags |= (opcode as u16) << 11;
+    }
+
+    pub fn get_opcode(&self) -> u8 {
+        let op_code = (self.flags >> 11) & 0b1111;
+        op_code as u8
     }
 
     /// Set Authoritative Answer
