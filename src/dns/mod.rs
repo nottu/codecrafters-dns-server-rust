@@ -54,6 +54,10 @@ impl Message {
     /// Creates a response message from a query message
     pub fn response_message(mut self) -> Self {
         self.header.set_qr(true);
+        // Not sure if we do need to clear these fields...
+        self.header.an_count = 0;
+        self.header.ns_count = 0;
+        self.header.ar_count = 0;
         self
     }
 }
