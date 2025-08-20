@@ -1,17 +1,51 @@
-#[derive(Debug)]
-#[repr(C)]
+use anyhow::{anyhow, Ok};
+use bytes::BufMut;
+
+#[derive(Debug, Default, Clone)]
+pub struct Message {
+    pub header: Header,
+    pub questions: Vec<Question>,
+}
+
+impl Message {
+    pub fn try_from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        // TODO: there must be a min size required...
+        if bytes.len() < Header::HEADER_SIZE {
+            return Err(anyhow!("Not Enough bytes for Header"));
+        }
+        let header = Header::try_from_bytes(&bytes[..Header::HEADER_SIZE])?;
+
+        let mut idx = Header::HEADER_SIZE;
+        let mut questions = Vec::with_capacity(header.qd_count as usize);
+        for _ in 0..header.qd_count {
+            let (question, bytes_read) = Question::try_from_bytes(&bytes[idx..])?;
+            questions.push(question);
+            idx += bytes_read;
+        }
+
+        Ok(Self { header, questions })
+    }
+    pub fn as_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![];
+        bytes.put_slice(&self.header.as_bytes());
+        for q in &self.questions {
+            bytes.put_slice(&q.as_bytes());
+        }
+        bytes
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct Header {
-    // header
     id: u16,
-    //
-    // 1 bit: Query Response Indicator (0: Query, 1: Response)
-    // 4 bit: Operation Code, query message type
-    // 1 bit: Authoritative Answer (1 if sever "owns" the domain queried)
-    // 1 bit: Truncation (1 if message > 512 bytes, always 0 in UDP)
-    // 1 bit: Recursion Desired
-    // 1 bit: Recursion Available
-    // 3 bit: DNSSEC query reserved
-    // 4 bit: Response Code (Response Status)
+    /// 1 bit: Query Response Indicator (0: Query, 1: Response)
+    /// 4 bit: Operation Code, query message type
+    /// 1 bit: Authoritative Answer (1 if sever "owns" the domain queried)
+    /// 1 bit: Truncation (1 if message > 512 bytes, always 0 in UDP)
+    /// 1 bit: Recursion Desired
+    /// 1 bit: Recursion Available
+    /// 3 bit: DNSSEC query reserved
+    /// 4 bit: Response Code (Response Status)
     flags: u16,
     // Question count
     qd_count: u16,
@@ -38,44 +72,51 @@ impl Default for Header {
 }
 
 impl Header {
+    const HEADER_SIZE: usize = 12;
     // Bit accessors
-    pub fn set_qr(&mut self, value: bool) {
-        if value {
+    /// Set Query Response flag, false is query, true is response
+    pub fn set_qr(&mut self, is_response: bool) {
+        if is_response {
             self.flags |= 1 << 15;
         } else {
             self.flags &= !(1 << 15);
         }
     }
 
+    /// Set Operation Code or Query Message Type
     pub fn set_opcode(&mut self, opcode: u8) {
         self.flags &= !(0b1111 << 11); // Clear bits 11–14
         self.flags |= ((opcode & 0b1111) as u16) << 11;
     }
 
-    pub fn set_aa(&mut self, value: bool) {
-        if value {
+    /// Set Authoritative Answer
+    pub fn set_aa(&mut self, is_authoritative: bool) {
+        if is_authoritative {
             self.flags |= 1 << 10;
         } else {
             self.flags &= !(1 << 10);
         }
     }
 
-    pub fn set_tc(&mut self, value: bool) {
-        if value {
+    /// Set Truncation
+    pub fn set_tc(&mut self, is_truncated: bool) {
+        if is_truncated {
             self.flags |= 1 << 9;
         } else {
             self.flags &= !(1 << 9);
         }
     }
 
-    pub fn set_rd(&mut self, value: bool) {
-        if value {
+    /// Set Recursion Desired
+    pub fn set_rd(&mut self, is_desired: bool) {
+        if is_desired {
             self.flags |= 1 << 8;
         } else {
             self.flags &= !(1 << 8);
         }
     }
 
+    /// Set Recursion Available
     pub fn set_ra(&mut self, value: bool) {
         if value {
             self.flags |= 1 << 7;
@@ -84,15 +125,16 @@ impl Header {
         }
     }
 
+    /// Set Response Code
     pub fn set_rcode(&mut self, value: u8) {
         self.flags &= !0b1111; // Clear lowest 4 bits
         self.flags |= (value & 0b1111) as u16;
     }
 
-    pub fn as_bytes(&self) -> [u8; 12] {
-        debug_assert_eq!(std::mem::size_of::<Self>(), 12);
+    pub fn as_bytes(&self) -> [u8; Self::HEADER_SIZE] {
+        debug_assert_eq!(std::mem::size_of::<Self>(), Self::HEADER_SIZE);
 
-        let mut buf = [0u8; 12];
+        let mut buf = [0u8; Self::HEADER_SIZE];
 
         buf[0..2].copy_from_slice(&self.id.to_be_bytes());
         buf[2..4].copy_from_slice(&self.flags.to_be_bytes());
@@ -102,5 +144,120 @@ impl Header {
         buf[10..12].copy_from_slice(&self.ar_count.to_be_bytes());
 
         buf
+    }
+
+    pub fn try_from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        if bytes.len() != Self::HEADER_SIZE {
+            return Err(anyhow!(
+                "Expected {} bytes, got {}",
+                Self::HEADER_SIZE,
+                bytes.len()
+            ));
+        }
+        Ok(Self {
+            id: u16::from_be_bytes([bytes[0], bytes[1]]),
+            flags: u16::from_be_bytes([bytes[2], bytes[3]]),
+            qd_count: u16::from_be_bytes([bytes[4], bytes[5]]),
+            an_count: u16::from_be_bytes([bytes[6], bytes[7]]),
+            ns_count: u16::from_be_bytes([bytes[8], bytes[9]]),
+            ar_count: u16::from_be_bytes([bytes[10], bytes[11]]),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Question {
+    domain: Domain,
+    _type: u16,
+    class: u16,
+}
+
+impl Question {
+    fn as_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![];
+
+        bytes.put_slice(&self.domain.as_bytes());
+        bytes.put_slice(&self._type.to_be_bytes());
+        bytes.put_slice(&self.class.to_be_bytes());
+
+        bytes
+    }
+    fn try_from_bytes(bytes: &[u8]) -> anyhow::Result<(Self, usize)> {
+        let (domain, domain_bytes_read) = Domain::try_from_bytes(bytes)?;
+        let remaining_bytes = &bytes[domain_bytes_read..];
+        if remaining_bytes.len() < 4 {
+            return Err(anyhow!("Not enough bytes for Question"));
+        }
+        Ok((
+            Self {
+                domain,
+                _type: u16::from_be_bytes([remaining_bytes[0], remaining_bytes[1]]),
+                class: u16::from_be_bytes([remaining_bytes[2], remaining_bytes[3]]),
+            },
+            domain_bytes_read + 4,
+        ))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Domain {
+    labels: Vec<String>,
+}
+impl Domain {
+    #[cfg(test)]
+    fn as_string(&self) -> String {
+        self.labels.join(".")
+    }
+    fn as_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![];
+
+        for label in &self.labels {
+            bytes.push(label.len() as u8);
+            bytes.put_slice(label.as_bytes());
+        }
+        // Domain is terminatd by a null byte
+        bytes.push(0);
+        bytes
+    }
+    fn try_from_bytes(bytes: &[u8]) -> anyhow::Result<(Self, usize)> {
+        let mut idx = 0;
+        let mut labels = vec![];
+        while bytes[idx] != 0 {
+            let content_len = bytes[idx] as usize;
+            let label = str::from_utf8(&bytes[idx + 1..(idx + 1 + content_len)])
+                .expect("Invalid UTF-8 String")
+                .to_owned();
+            labels.push(label);
+            idx += 1 + content_len;
+            if idx >= bytes.len() {
+                return Err(anyhow!("Unexpected bytes end"));
+            }
+        }
+        Ok((Self { labels }, idx + 1))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::dns::Domain;
+
+    #[test]
+    fn test_parse_domain() {
+        let domain_bytes = hex::decode("06676f6f676c6503636f6d00").expect("Invalid hex string");
+        let (parsed_domain, bytes_read) =
+            Domain::try_from_bytes(&domain_bytes).expect("Expected valid test");
+        assert_eq!("google.com", parsed_domain.as_string());
+        assert_eq!(12, bytes_read)
+    }
+
+    #[test]
+    fn test_domain_to_bytes() {
+        let domain_bytes = hex::decode("06676f6f676c6503636f6d00").expect("Invalid hex string");
+        let (parsed_domain, bytes_read) =
+            Domain::try_from_bytes(&domain_bytes).expect("Expected valid test");
+        assert_eq!("google.com", parsed_domain.as_string());
+        assert_eq!(12, bytes_read);
+        // Check if as_bytes is the same as original bytes
+        assert_eq!(domain_bytes, parsed_domain.as_bytes());
     }
 }

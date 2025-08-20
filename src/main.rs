@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use std::net::UdpSocket;
 
-use codecrafters_dns_server::*;
+use codecrafters_dns_server::dns::*;
 
 fn main() {
     let udp_socket = UdpSocket::bind("127.0.0.1:2053").expect("Failed to bind to address");
@@ -11,9 +11,13 @@ fn main() {
         match udp_socket.recv_from(&mut buf) {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
-                let header = dns::Header::default();
+                let incoming_message =
+                    Message::try_from_bytes(&buf).expect("expected valid incoming message");
+                // Create Response
+                let mut response = incoming_message.clone();
+                response.header.set_qr(true);
                 let bytes_written = udp_socket
-                    .send_to(&header.as_bytes(), source)
+                    .send_to(&response.as_bytes(), source)
                     .expect("Failed to send message");
                 eprint!("Wrote {bytes_written} bytes");
             }
