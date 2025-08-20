@@ -15,14 +15,13 @@ fn main() {
                     Message::try_from_bytes(&buf).expect("expected valid incoming message");
                 // Create Response
                 let mut response = incoming_message.response_message();
-                let answer = Answer {
-                    name: Domain::from_string("codecrafters.io"),
-                    _type: AnswerType::A,
-                    class: Class::IN,
-                    time_to_live: 60,
-                    data: vec![8, 8, 8, 8],
-                };
-                response.add_answer(answer);
+                let mut answers = vec![];
+                for q in response.question() {
+                    answers.push(Answer::from_question(q, vec![8, 8, 8, 8]));
+                }
+                for a in answers {
+                    response.add_answer(a);
+                }
                 let bytes_written = udp_socket
                     .send_to(&response.as_bytes(), source)
                     .expect("Failed to send message");

@@ -64,7 +64,13 @@ impl Message {
         self.header.an_count = 0;
         self.header.ns_count = 0;
         self.header.ar_count = 0;
+
+        self.answers = vec![];
         self
+    }
+
+    pub fn question(&self) -> &[Question] {
+        &self.questions
     }
 }
 
@@ -207,8 +213,8 @@ impl Header {
 #[derive(Debug, Clone)]
 pub struct Question {
     domain: Domain,
-    _type: u16,
-    class: u16,
+    _type: QuestionType,
+    class: Class,
 }
 
 impl Question {
@@ -216,8 +222,8 @@ impl Question {
         let mut bytes = vec![];
 
         bytes.put_slice(&self.domain.as_bytes());
-        bytes.put_slice(&self._type.to_be_bytes());
-        bytes.put_slice(&self.class.to_be_bytes());
+        bytes.put_slice(&(self._type as u16).to_be_bytes());
+        bytes.put_slice(&(self.class as u16).to_be_bytes());
 
         bytes
     }
@@ -230,8 +236,14 @@ impl Question {
         Ok((
             Self {
                 domain,
-                _type: u16::from_be_bytes([remaining_bytes[0], remaining_bytes[1]]),
-                class: u16::from_be_bytes([remaining_bytes[2], remaining_bytes[3]]),
+                _type: QuestionType::try_from_u16(u16::from_be_bytes([
+                    remaining_bytes[0],
+                    remaining_bytes[1],
+                ]))?,
+                class: Class::try_fromu16(u16::from_be_bytes([
+                    remaining_bytes[2],
+                    remaining_bytes[3],
+                ]))?,
             },
             domain_bytes_read + 4,
         ))
@@ -241,7 +253,7 @@ impl Question {
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub name: Domain,
-    pub _type: AnswerType,
+    pub _type: QuestionType,
     pub class: Class,
     pub time_to_live: u32,
     /// RDATA
@@ -259,30 +271,49 @@ impl Answer {
         bytes.put_slice(&self.data);
         bytes
     }
+
+    pub fn from_question(question: &Question, data: Vec<u8>) -> Self {
+        Self {
+            name: question.domain.clone(),
+            _type: question._type,
+            class: question.class,
+            time_to_live: 60,
+            data,
+        }
+    }
 }
 
 #[repr(u16)]
 #[derive(Debug, Clone, Copy)]
-pub enum AnswerType {
+pub enum QuestionType {
     A = 1,
     CNAME = 5,
 }
 
-// impl AnswerType {
-//     fn try_from_u16(value: u16) -> anyhow::Result<Self> {
-//         match value {
-//             1 => Ok(Self::A),
-//             5 => Ok(Self::CNAME),
-//             _ => Err(anyhow!("invalid value {value}")),
-//         }
-//     }
-// }
+impl QuestionType {
+    fn try_from_u16(value: u16) -> anyhow::Result<Self> {
+        match value {
+            1 => Ok(Self::A),
+            5 => Ok(Self::CNAME),
+            _ => Err(anyhow!("invalid value {value}")),
+        }
+    }
+}
 
 #[repr(u16)]
 #[derive(Debug, Clone, Copy)]
 pub enum Class {
     /// The Internet
     IN = 1,
+}
+
+impl Class {
+    fn try_fromu16(value: u16) -> anyhow::Result<Self> {
+        match value {
+            1 => Ok(Self::IN),
+            _ => Err(anyhow!("Unknown value for Class {value}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
