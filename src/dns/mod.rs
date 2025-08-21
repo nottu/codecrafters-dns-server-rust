@@ -16,12 +16,12 @@ impl Message {
         }
         let header = Header::try_from_bytes(&bytes[..Header::HEADER_SIZE])?;
 
-        let mut idx = Header::HEADER_SIZE;
+        let mut offset = Header::HEADER_SIZE;
         let mut questions = Vec::with_capacity(header.qd_count as usize);
         for _ in 0..header.qd_count {
-            let (question, bytes_read) = Question::try_from_bytes(&bytes[idx..])?;
+            let (question, bytes_read) = Question::try_from_bytes(&bytes, offset)?;
             questions.push(question);
-            idx += bytes_read;
+            offset += bytes_read;
         }
 
         // TODO: parse answers section
@@ -213,8 +213,8 @@ impl Header {
 #[derive(Debug, Clone)]
 pub struct Question {
     domain: Domain,
-    _type: QuestionType,
-    class: Class,
+    _type: QueryType,
+    class: QueryClass,
 }
 
 impl Question {
@@ -227,20 +227,20 @@ impl Question {
 
         bytes
     }
-    fn try_from_bytes(bytes: &[u8]) -> anyhow::Result<(Self, usize)> {
-        let (domain, domain_bytes_read) = Domain::try_from_bytes(bytes)?;
-        let remaining_bytes = &bytes[domain_bytes_read..];
+    fn try_from_bytes(bytes: &[u8], offset: usize) -> anyhow::Result<(Self, usize)> {
+        let (domain, domain_bytes_read) = Domain::try_from_bytes(bytes, offset)?;
+        let remaining_bytes = &bytes[offset + domain_bytes_read..];
         if remaining_bytes.len() < 4 {
             return Err(anyhow!("Not enough bytes for Question"));
         }
         Ok((
             Self {
                 domain,
-                _type: QuestionType::try_from_u16(u16::from_be_bytes([
+                _type: QueryType::try_from_u16(u16::from_be_bytes([
                     remaining_bytes[0],
                     remaining_bytes[1],
                 ]))?,
-                class: Class::try_fromu16(u16::from_be_bytes([
+                class: QueryClass::try_fromu16(u16::from_be_bytes([
                     remaining_bytes[2],
                     remaining_bytes[3],
                 ]))?,
@@ -253,8 +253,8 @@ impl Question {
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub name: Domain,
-    pub _type: QuestionType,
-    pub class: Class,
+    pub _type: QueryType,
+    pub class: QueryClass,
     pub time_to_live: u32,
     /// RDATA
     pub data: Vec<u8>,
@@ -285,12 +285,12 @@ impl Answer {
 
 #[repr(u16)]
 #[derive(Debug, Clone, Copy)]
-pub enum QuestionType {
+pub enum QueryType {
     A = 1,
     CNAME = 5,
 }
 
-impl QuestionType {
+impl QueryType {
     fn try_from_u16(value: u16) -> anyhow::Result<Self> {
         match value {
             1 => Ok(Self::A),
@@ -302,12 +302,12 @@ impl QuestionType {
 
 #[repr(u16)]
 #[derive(Debug, Clone, Copy)]
-pub enum Class {
+pub enum QueryClass {
     /// The Internet
     IN = 1,
 }
 
-impl Class {
+impl QueryClass {
     fn try_fromu16(value: u16) -> anyhow::Result<Self> {
         match value {
             1 => Ok(Self::IN),
@@ -322,6 +322,7 @@ pub struct Domain {
 }
 
 impl Domain {
+    const COMPRESSION_MASK: usize = 0b11 << 6;
     fn as_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![];
 
@@ -333,21 +334,40 @@ impl Domain {
         bytes.push(0);
         bytes
     }
-    fn try_from_bytes(bytes: &[u8]) -> anyhow::Result<(Self, usize)> {
-        let mut idx = 0;
+
+    fn try_from_bytes(bytes: &[u8], offset: usize) -> anyhow::Result<(Self, usize)> {
         let mut labels = vec![];
+        let idx = Self::labels_from_bytes(bytes, &mut labels, offset)?;
+        Ok((Self { labels }, idx))
+    }
+    fn labels_from_bytes(
+        bytes: &[u8],
+        labels: &mut Vec<String>,
+        offset: usize,
+    ) -> anyhow::Result<usize> {
+        let mut idx = offset;
         while bytes[idx] != 0 {
             let content_len = bytes[idx] as usize;
-            let label = str::from_utf8(&bytes[idx + 1..(idx + 1 + content_len)])
+            idx += 1;
+            if content_len & Self::COMPRESSION_MASK == Self::COMPRESSION_MASK {
+                eprintln!("Compressed Domain {content_len:0x}");
+                // clear compression mask, and grab the next 8bits
+                let compressed_offset =
+                    (content_len & !Self::COMPRESSION_MASK) + bytes[idx] as usize;
+                let _read_bytes = Self::labels_from_bytes(bytes, labels, compressed_offset)?;
+                return Ok(1 + idx - offset);
+            }
+            dbg!(hex::encode(&bytes[idx..(idx + content_len)]));
+            let label = str::from_utf8(&bytes[idx..(idx + content_len)])
                 .expect("Invalid UTF-8 String")
                 .to_owned();
             labels.push(label);
-            idx += 1 + content_len;
+            idx += content_len;
             if idx >= bytes.len() {
                 return Err(anyhow!("Unexpected bytes end"));
             }
         }
-        Ok((Self { labels }, idx + 1))
+        Ok(idx + 1 - offset)
     }
     pub fn from_string(domain: &str) -> Self {
         let labels = domain
@@ -371,7 +391,7 @@ mod domain_tests {
     fn test_parse_domain() {
         let domain_bytes = hex::decode("06676f6f676c6503636f6d00").expect("Invalid hex string");
         let (parsed_domain, bytes_read) =
-            Domain::try_from_bytes(&domain_bytes).expect("Expected valid test");
+            Domain::try_from_bytes(&domain_bytes, 0).expect("Expected valid test");
         assert_eq!("google.com", parsed_domain.as_string());
         assert_eq!(12, bytes_read)
     }
@@ -380,10 +400,38 @@ mod domain_tests {
     fn test_domain_to_bytes() {
         let domain_bytes = hex::decode("06676f6f676c6503636f6d00").expect("Invalid hex string");
         let (parsed_domain, bytes_read) =
-            Domain::try_from_bytes(&domain_bytes).expect("Expected valid test");
+            Domain::try_from_bytes(&domain_bytes, 0).expect("Expected valid test");
         assert_eq!("google.com", parsed_domain.as_string());
         assert_eq!(12, bytes_read);
         // Check if as_bytes is the same as original bytes
         assert_eq!(domain_bytes, parsed_domain.as_bytes());
+    }
+
+    #[test]
+    fn test_compressed_domain() {
+        let mut domain_bytes = hex::decode("06676f6f676c6503636f6d00").expect("Invalid hex string");
+        let offset = domain_bytes.len();
+        assert_eq!(0b11000000, Domain::COMPRESSION_MASK);
+        domain_bytes.push(Domain::COMPRESSION_MASK as u8);
+        domain_bytes.push(0);
+        let (parsed_domain, bytes_read) =
+            Domain::try_from_bytes(&domain_bytes, offset).expect("Expected valid test");
+        assert_eq!("google.com", parsed_domain.as_string());
+        // we read the two bytes of the pointer
+        assert_eq!(2, bytes_read);
+    }
+}
+
+#[cfg(test)]
+mod message_test {
+    use crate::dns::Message;
+
+    #[test]
+    fn test_compressed_domain() {
+        let message_bytes =
+            hex::decode("069c0100000200000000000003616263116c6f6e67617373646f6d61696e6e616d6503636f6d000001000103646566c01000010001")
+                .expect("expected valid message bytes");
+        let message = Message::try_from_bytes(&message_bytes);
+        dbg!(&message.is_ok());
     }
 }

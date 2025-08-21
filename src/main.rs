@@ -11,6 +11,7 @@ fn main() {
         match udp_socket.recv_from(&mut buf) {
             Ok((size, source)) => {
                 println!("Received {} bytes from {}", size, source);
+                eprintln!("Message Octets: {}", hex::encode(&buf[..size]));
                 let incoming_message =
                     Message::try_from_bytes(&buf).expect("expected valid incoming message");
                 // Create Response
@@ -25,7 +26,7 @@ fn main() {
                 let bytes_written = udp_socket
                     .send_to(&response.as_bytes(), source)
                     .expect("Failed to send message");
-                eprint!("Wrote {bytes_written} bytes");
+                eprintln!("Wrote {bytes_written} bytes");
             }
             Err(e) => {
                 eprintln!("Error receiving data: {}", e);
