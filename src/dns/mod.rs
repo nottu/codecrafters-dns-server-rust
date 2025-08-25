@@ -3,7 +3,7 @@ use bytes::BufMut;
 
 #[derive(Debug, Default, Clone)]
 pub struct Message {
-    header: Header,
+    pub header: Header,
     questions: Vec<Question>,
     answers: Vec<Answer>,
 }
@@ -25,7 +25,12 @@ impl Message {
         }
 
         // TODO: parse answers section
-        let answers = vec![];
+        let mut answers = Vec::with_capacity(header.an_count as usize);
+        for _ in 0..header.an_count {
+            let (answer, bytes_read) = Answer::try_from_bytes(&bytes, offset)?;
+            answers.push(answer);
+            offset += bytes_read;
+        }
 
         Ok(Self {
             header,
@@ -69,8 +74,30 @@ impl Message {
         self
     }
 
+    // splits into Messages with a single question
+    pub fn split(&self) -> Vec<Self> {
+        let mut header_base = self.header.clone();
+        header_base.qd_count = 1;
+
+        self.question()
+            .iter()
+            .map(|q| Self {
+                header: header_base,
+                questions: vec![q.to_owned()],
+                answers: vec![],
+            })
+            .collect()
+    }
+
     pub fn question(&self) -> &[Question] {
         &self.questions
+    }
+    pub fn answers(&self) -> &[Answer] {
+        &self.answers
+    }
+
+    pub fn id(&self) -> u16 {
+        self.header.id
     }
 }
 
@@ -86,13 +113,13 @@ pub struct Header {
     /// 3 bit: DNSSEC query reserved
     /// 4 bit: Response Code (Response Status)
     flags: u16,
-    // Question count
+    /// Question count
     qd_count: u16,
-    // Answer count
+    /// Answer count
     an_count: u16,
-    // Authority record count
+    /// Authority record count
     ns_count: u16,
-    // Additional record count
+    /// Additional record count
     ar_count: u16,
 }
 
@@ -213,8 +240,8 @@ impl Header {
 #[derive(Debug, Clone)]
 pub struct Question {
     domain: Domain,
-    _type: QueryType,
-    class: QueryClass,
+    query_type: QueryType,
+    query_class: QueryClass,
 }
 
 impl Question {
@@ -222,8 +249,8 @@ impl Question {
         let mut bytes = vec![];
 
         bytes.put_slice(&self.domain.as_bytes());
-        bytes.put_slice(&(self._type as u16).to_be_bytes());
-        bytes.put_slice(&(self.class as u16).to_be_bytes());
+        bytes.put_slice(&(self.query_type as u16).to_be_bytes());
+        bytes.put_slice(&(self.query_class as u16).to_be_bytes());
 
         bytes
     }
@@ -236,11 +263,11 @@ impl Question {
         Ok((
             Self {
                 domain,
-                _type: QueryType::try_from_u16(u16::from_be_bytes([
+                query_type: QueryType::try_from_u16(u16::from_be_bytes([
                     remaining_bytes[0],
                     remaining_bytes[1],
                 ]))?,
-                class: QueryClass::try_fromu16(u16::from_be_bytes([
+                query_class: QueryClass::try_fromu16(u16::from_be_bytes([
                     remaining_bytes[2],
                     remaining_bytes[3],
                 ]))?,
@@ -253,8 +280,8 @@ impl Question {
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub name: Domain,
-    pub _type: QueryType,
-    pub class: QueryClass,
+    pub query_type: QueryType,
+    pub query_class: QueryClass,
     pub time_to_live: u32,
     /// RDATA
     pub data: Vec<u8>,
@@ -264,8 +291,8 @@ impl Answer {
     fn as_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![];
         bytes.put_slice(&self.name.as_bytes());
-        bytes.put_slice(&(self._type as u16).to_be_bytes());
-        bytes.put_slice(&(self.class as u16).to_be_bytes());
+        bytes.put_slice(&(self.query_type as u16).to_be_bytes());
+        bytes.put_slice(&(self.query_class as u16).to_be_bytes());
         bytes.put_slice(&self.time_to_live.to_be_bytes());
         bytes.put_slice(&(self.data.len() as u16).to_be_bytes());
         bytes.put_slice(&self.data);
@@ -275,11 +302,38 @@ impl Answer {
     pub fn from_question(question: &Question, data: Vec<u8>) -> Self {
         Self {
             name: question.domain.clone(),
-            _type: question._type,
-            class: question.class,
+            query_type: question.query_type,
+            query_class: question.query_class,
             time_to_live: 60,
             data,
         }
+    }
+
+    fn try_from_bytes(bytes: &[u8], offset: usize) -> anyhow::Result<(Self, usize)> {
+        let (domain, domain_bytes_read) = Domain::try_from_bytes(bytes, offset)?;
+        let remaining_bytes = &bytes[offset + domain_bytes_read..];
+        let query_type =
+            QueryType::try_from_u16(u16::from_be_bytes([remaining_bytes[0], remaining_bytes[1]]))?;
+        let query_class =
+            QueryClass::try_fromu16(u16::from_be_bytes([remaining_bytes[2], remaining_bytes[3]]))?;
+        let time_to_live = u32::from_be_bytes([
+            remaining_bytes[4],
+            remaining_bytes[5],
+            remaining_bytes[6],
+            remaining_bytes[7],
+        ]);
+        let data_len = u16::from_be_bytes([remaining_bytes[8], remaining_bytes[9]]);
+        let data = remaining_bytes[10..10 + data_len as usize].to_vec();
+        Ok((
+            Self {
+                name: domain,
+                query_type,
+                query_class,
+                time_to_live,
+                data,
+            },
+            10 + data_len as usize + domain_bytes_read,
+        ))
     }
 }
 
@@ -357,7 +411,7 @@ impl Domain {
                 let _read_bytes = Self::labels_from_bytes(bytes, labels, compressed_offset)?;
                 return Ok(1 + idx - offset);
             }
-            dbg!(hex::encode(&bytes[idx..(idx + content_len)]));
+            // dbg!(hex::encode(&bytes[idx..(idx + content_len)]));
             let label = str::from_utf8(&bytes[idx..(idx + content_len)])
                 .expect("Invalid UTF-8 String")
                 .to_owned();
@@ -432,6 +486,13 @@ mod message_test {
             hex::decode("069c0100000200000000000003616263116c6f6e67617373646f6d61696e6e616d6503636f6d000001000103646566c01000010001")
                 .expect("expected valid message bytes");
         let message = Message::try_from_bytes(&message_bytes);
-        dbg!(&message.is_ok());
+        assert!(message.is_ok());
+    }
+
+    #[test]
+    fn test_parse_answers() {
+        let message_bytes = hex::decode("60e081000001000100000000046d61696c0672656464697403636f6d0000010001046d61696c0672656464697403636f6d000001000100000e1000049765418c").expect("expected valid message");
+        let message = Message::try_from_bytes(&message_bytes);
+        assert!(message.is_ok())
     }
 }
