@@ -84,6 +84,8 @@ impl DnsForwarder {
         }
     }
 
+    // TODO: Process multiple requests at the same time.
+    // * Make Async
     fn start(&mut self) -> anyhow::Result<()> {
         let mut buf = [0; 512];
         loop {
